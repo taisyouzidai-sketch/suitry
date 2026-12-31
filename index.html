@@ -208,9 +208,8 @@
     uniform float u_caustics;
     uniform float u_tint;
     uniform vec2 u_resolution;
-    uniform float u_useSky; // 0.0: カメラ映像, 1.0: 青空背景
+    uniform float u_useSky;
 
-    // ノイズ関数（ふわふわした雲の生成用）
     float hash(vec2 p) {
       return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
     }
@@ -237,35 +236,46 @@
       return v;
     }
 
-    // プールの底から見上げた夏空＆太陽の生成
+    // 空モード専用：スマホ縦画面＆PC横画面の両方で青空と雲・太陽のコントラストがくっきり出る構図
     vec3 renderSky(vec2 uv, float time) {
       float aspect = u_resolution.x / u_resolution.y;
-      vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+      bool isPortrait = aspect < 1.0;
 
-      // 空のグラデーション（天頂に向かって濃い青）
-      vec3 skyDeep = vec3(0.08, 0.45, 0.88);
-      vec3 skyLight = vec3(0.45, 0.80, 0.98);
-      vec3 skyColor = mix(skyLight, skyDeep, clamp(length(p) * 1.1, 0.0, 1.0));
+      // 縦画面のときは横幅基準でスケーリングして視野を広く保つ
+      vec2 p = isPortrait
+        ? (uv - 0.5) * vec2(1.0, 1.0 / aspect)
+        : (uv - 0.5) * vec2(aspect, 1.0);
 
-      // ゆっくり流れる白い雲
-      vec2 cloudUv = p * 2.2 + vec2(time * 0.03, time * 0.015);
+      // コントラストの高い夏空の青グラデーション
+      vec3 skyZenith = vec3(0.03, 0.32, 0.78);
+      vec3 skyHorizon = vec3(0.28, 0.72, 0.96);
+      float skyGrad = clamp(uv.y * 0.85 + length(p) * 0.25, 0.0, 1.0);
+      vec3 skyColor = mix(skyZenith, skyHorizon, skyGrad);
+
+      // 立体感のある白い夏雲
+      vec2 cloudUv = p * 2.6 + vec2(time * 0.025, time * 0.012);
       float cloudPattern = fbm(cloudUv);
-      float clouds = smoothstep(0.48, 0.78, cloudPattern);
-      skyColor = mix(skyColor, vec3(0.98, 0.99, 1.0), clouds * 0.85);
+      float cloudBody = smoothstep(0.46, 0.74, cloudPattern);
+      float cloudHighlight = smoothstep(0.58, 0.84, cloudPattern);
 
-      // 太陽と光芒（レンズフレア風の輝き）
-      vec2 sunPos = vec2(0.18, -0.22);
+      vec3 cloudShadowColor = vec3(0.76, 0.88, 0.98);
+      vec3 cloudBrightColor = vec3(1.0, 1.0, 1.0);
+      vec3 cloudCol = mix(cloudShadowColor, cloudBrightColor, cloudHighlight);
+      skyColor = mix(skyColor, cloudCol, cloudBody * 0.92);
+
+      // 太陽の位置を右上寄りに配置し、光の広がりを引き締めて白飛びを防ぐ
+      vec2 sunPos = isPortrait ? vec2(0.24, -0.52) : vec2(0.45, -0.26);
       float sunDist = length(p - sunPos);
-      float sunCore = smoothstep(0.09, 0.02, sunDist);
-      float sunGlow = pow(max(0.0, 1.0 - sunDist * 0.9), 3.0);
 
-      skyColor += vec3(1.0, 0.98, 0.90) * sunCore * 1.4;
-      skyColor += vec3(0.75, 0.92, 1.0) * sunGlow * 0.65;
+      float sunCore = smoothstep(0.085, 0.015, sunDist);
+      float sunHalo = pow(max(0.0, 1.0 - sunDist * 1.45), 3.5);
+
+      skyColor += vec3(1.0, 0.98, 0.92) * sunCore * 1.35;
+      skyColor += vec3(0.65, 0.90, 1.0) * sunHalo * 0.55;
 
       return clamp(skyColor, 0.0, 1.0);
     }
 
-    // 水面の波紋（コースティクス）
     float causticPattern(vec2 uv, float time) {
       vec2 p = mod(uv * 6.2831853, 6.2831853) - 250.0;
       vec2 i = vec2(p);
@@ -288,7 +298,6 @@
       return pow(abs(c), 8.0);
     }
 
-    // 映像ソース取得（カメラ or 空）
     vec3 sampleSource(vec2 uv, float time) {
       if (u_useSky > 0.5) {
         return renderSky(uv, time);
@@ -302,7 +311,7 @@
       float aspect = u_resolution.x / u_resolution.y;
       vec2 scaledUv = vec2(uv.x * aspect, uv.y);
 
-      // 酔い防止：中央付近の歪みを抑え、周辺部ほどゆらぐようにする
+      // カメラモードと同じ計算（元の挙動をそのまま維持）
       vec2 centerDist = (uv - 0.5) * vec2(aspect, 1.0);
       float dist = length(centerDist);
       float edgeMask = smoothstep(0.05, 0.65, dist);
@@ -333,7 +342,7 @@
       vec3 finalColor = mix(texColor, texColor * poolBlue * 1.4 + poolBlue * 0.25, u_tint);
       finalColor += causticLight;
 
-      // 5. スネルの窓（水中から見上げたときの周辺全反射表現）
+      // 5. スネルの窓（周辺部の全反射表現）
       float snellWindow = smoothstep(0.95, 0.35, dist + length(distortion) * 2.0);
       finalColor = mix(finalColor * vec3(0.15, 0.45, 0.65), finalColor, 0.45 + 0.55 * snellWindow);
 
@@ -415,7 +424,6 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
-    // 初期ダミーピクセル（カメラ未起動時のWebGLエラー防止）
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 100, 180, 255]));
 
     const timeLoc = gl.getUniformLocation(program, 'u_time');
@@ -537,5 +545,6 @@
   </script>
 </body>
 </html>
+
 
 
