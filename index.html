@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Underwater Pool Filter</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background-color: #02182b;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      height: 100dvh;
+      width: 100vw;
+      display: flex;
+      flex-direction: column;
+    }
+    #canvas-container {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    /* 画面端の水中ビネット（深みと光の縁取り） */
+    .vignette {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(circle at center, transparent 45%, rgba(0, 45, 90, 0.55) 100%);
+      box-shadow: inset 0 0 60px rgba(0, 180, 255, 0.25);
+    }
+    /* コントロールUI */
+    .controls {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 90%;
+      max-width: 400px;
+      background: rgba(4, 30, 55, 0.7);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(100, 210, 255, 0.3);
+      border-radius: 20px;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      z-index: 10;
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+    }
+    .slider-row label {
+      min-width: 75px;
+      color: #bce8ff;
+    }
+    input[type="range"] {
+      flex: 1;
+      accent-color: #38bdf8;
+    }
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 4px;
+    }
+    button {
+      flex: 1;
+      padding: 10px 14px;
+      border: none;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #0284c7;
+      color: white;
+      transition: background 0.2s;
+    }
+    button:active {
+      background: #0369a1;
+    }
+    button.secondary {
+      background: rgba(255, 255, 255, 0.15);
+      color: #e0f2fe;
+    }
+    /* 初期スタートオーバーレイ */
+    #start-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(2, 24, 43, 0.9);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      z-index: 20;
+      gap: 16px;
+    }
+    #start-overlay h1 {
+      font-size: 22px;
+      color: #7dd3fc;
+    }
+    #start-overlay p {
+      font-size: 14px;
+      color: #bae6fd;
+      line-height: 1.5;
+      max-width: 300px;
+    }
+    #start-btn {
+      flex: none;
+      padding: 14px 28px;
+      font-size: 16px;
+      border-radius: 30px;
+      background: linear-gradient(135deg, #0ea5e9, #2563eb);
+      box-shadow: 0 4px 20px rgba(14, 165, 233, 0.4);
+    }
+    video {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="canvas-container">
+    <canvas id="glcanvas"></canvas>
+    <div class="vignette"></div>
+
+    <div class="controls">
+      <div class="slider-row">
+        <label for="ripple">水面のゆらぎ</label>
+        <input type="range" id="ripple" min="0" max="2.5" step="0.05" value="1.0">
+      </div>
+      <div class="slider-row">
+        <label for="caustics">光の波紋</label>
+        <input type="range" id="caustics" min="0" max="1.5" step="0.05" value="0.6">
+      </div>
+      <div class="slider-row">
+        <label for="tint">プールの青さ</label>
+        <input type="range" id="tint" min="0" max="1.0" step="0.05" value="0.45">
+      </div>
+      <div class="btn-row">
+        <button id="switch-cam-btn" class="secondary">カメラ切替</button>
+        <button id="toggle-ui-btn" class="secondary">UI隠す</button>
+      </div>
+    </div>
+
+    <div id="start-overlay">
+      <h1>Pool Underwater View</h1>
+      <p>カメラを起動して、プールの底から水面越しに空や周りを見上げている体験ができます。</p>
+      <button id="start-btn">カメラを起動する</button>
+    </div>
+  </div>
+
+  <!-- iOS Safariでのインライン再生に必須の playsinline / muted -->
+  <video id="video" autoplay playsinline muted></video>
+
+  <!-- 頂点シェーダー -->
+  <script id="vs" type="x-shader/x-vertex">
+    attribute vec2 a_position;
+    attribute vec2 a_texCoord;
+    varying vec2 v_texCoord;
+    void main() {
+      gl_Position = vec4(a_position, 0.0, 1.0);
+      v_texCoord = a_texCoord;
+    }
+  </script>
+
+  <!-- フラグメントシェーダー（水の屈折・色収差・コースティクス計算） -->
+  <script id="fs" type="x-shader/x-fragment">
+    precision mediump float;
+    varying vec2 v_texCoord;
+    uniform sampler2D u_image;
+    uniform float u_time;
+    uniform float u_ripple;
+    uniform float u_caustics;
+    uniform float u_tint;
+    uniform vec2 u_resolution;
+
+    // 水面の波紋（コースティクス）生成関数
+    float causticPattern(vec2 uv, float time) {
+      vec2 p = mod(uv * 6.2831853, 6.2831853) - 250.0;
+      vec2 i = vec2(p);
+      float c = 1.0;
+      float inten = 0.005;
+
+      for (int n = 0; n < 4; n++) {
+        float t = time * (1.0 - (3.5 / float(n + 1)));
+        i = p + vec2(
+          cos(t - i.x) + sin(t + i.y),
+          sin(t - i.y) + cos(t + i.x)
+        );
+        c += 1.0 / length(vec2(
+          p.x / (sin(i.x + t) / inten),
+          p.y / (cos(i.y + t) / inten)
+        ));
+      }
+      c /= 4.0;
+      c = 1.17 - pow(c, 1.4);
+      return pow(abs(c), 8.0);
+    }
+
+    void main() {
+      vec2 uv = v_texCoord;
+      float aspect = u_resolution.x / u_resolution.y;
+      vec2 scaledUv = vec2(uv.x * aspect, uv.y);
+
+      // 1. 水面の屈折歪み（複数の波を合成）
+      float wave1 = sin(scaledUv.x * 10.0 + u_time * 2.2) * cos(scaledUv.y * 10.0 + u_time * 1.8);
+      float wave2 = sin(scaledUv.x * 22.0 - u_time * 3.1 + scaledUv.y * 15.0);
+      vec2 distortion = vec2(wave1 + wave2 * 0.4, wave1 * 0.8 - wave2 * 0.5) * 0.018 * u_ripple;
+
+      // 2. 水中特有のわずかな色収差（RGBのズレ）
+      vec2 uvR = clamp(uv + distortion * 1.15, 0.001, 0.999);
+      vec2 uvG = clamp(uv + distortion * 1.00, 0.001, 0.999);
+      vec2 uvB = clamp(uv + distortion * 0.85, 0.001, 0.999);
+
+      float r = texture2D(u_image, uvR).r;
+      float g = texture2D(u_image, uvG).g;
+      float b = texture2D(u_image, uvB).b;
+      vec3 texColor = vec3(r, g, b);
+
+      // 3. 光のゆらめき（コースティクス）加算
+      float caustic = causticPattern(scaledUv * 1.2 + distortion * 2.0, u_time * 0.8);
+      vec3 causticLight = vec3(0.4, 0.85, 1.0) * caustic * u_caustics;
+
+      // 4. プールの水色フィルター合成
+      vec3 poolBlue = vec3(0.05, 0.58, 0.85);
+      vec3 finalColor = mix(texColor, texColor * poolBlue * 1.4 + poolBlue * 0.25, u_tint);
+      finalColor += causticLight;
+
+      // 5. スネルの窓（水中から見上げたときの周辺減光・全反射風）
+      vec2 centerDist = (uv - 0.5) * vec2(aspect, 1.0);
+      float dist = length(centerDist + distortion * 3.0);
+      float snellWindow = smoothstep(0.95, 0.35, dist);
+      finalColor = mix(finalColor * vec3(0.15, 0.45, 0.65), finalColor, 0.45 + 0.55 * snellWindow);
+
+      gl_FragColor = vec4(finalColor, 1.0);
+    }
+  </script>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('glcanvas');
+    const gl = canvas.getContext('webgl');
+    const startOverlay = document.getElementById('start-overlay');
+    const startBtn = document.getElementById('start-btn');
+    const switchCamBtn = document.getElementById('switch-cam-btn');
+    const toggleUiBtn = document.getElementById('toggle-ui-btn');
+    const controls = document.querySelector('.controls');
+
+    const rippleInput = document.getElementById('ripple');
+    const causticsInput = document.getElementById('caustics');
+    const tintInput = document.getElementById('tint');
+
+    let currentFacingMode = 'environment'; // 初期は背面カメラ
+    let currentStream = null;
+    let isUiHidden = false;
+
+    // WebGLシェーダーのコンパイルとセットアップ
+    function createShader(gl, type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        console.error(gl.getShaderInfoLog(shader));
+        gl.deleteShader(shader);
+        return null;
+      }
+      return shader;
+    }
+
+    const vsSource = document.getElementById('vs').text;
+    const fsSource = document.getElementById('fs').text;
+    const vertexShader = createShader(gl, gl.VERTEX_SHADER, vsSource);
+    const fragmentShader = createShader(gl, gl.FRAGMENT_SHADER, fsSource);
+
+    const program = gl.createProgram();
+    gl.attachShader(program, vertexShader);
+    gl.attachShader(program, fragmentShader);
+    gl.linkProgram(program);
+    gl.useProgram(program);
+
+    // 画面全体を覆う矩形ポリゴン
+    const positionBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      -1.0, -1.0,  1.0, -1.0, -1.0,  1.0,
+      -1.0,  1.0,  1.0, -1.0,  1.0,  1.0
+    ]), gl.STATIC_DRAW);
+
+    const positionLocation = gl.getAttribLocation(program, 'a_position');
+    gl.enableVertexAttribArray(positionLocation);
+    gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
+
+    // テクスチャ座標（上下反転補正済み）
+    const texCoordBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, texCoordBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+      0.0, 1.0,  1.0, 1.0,  0.0, 0.0,
+      0.0, 0.0,  1.0, 1.0,  1.0, 0.0
+    ]), gl.STATIC_DRAW);
+
+    const texCoordLocation = gl.getAttribLocation(program, 'a_texCoord');
+    gl.enableVertexAttribArray(texCoordLocation);
+    gl.vertexAttribPointer(texCoordLocation, 2, gl.FLOAT, false, 0, 0);
+
+    // カメラ映像用テクスチャ
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    const timeLoc = gl.getUniformLocation(program, 'u_time');
+    const rippleLoc = gl.getUniformLocation(program, 'u_ripple');
+    const causticsLoc = gl.getUniformLocation(program, 'u_caustics');
+    const tintLoc = gl.getUniformLocation(program, 'u_tint');
+    const resLoc = gl.getUniformLocation(program, 'u_resolution');
+
+    // カメラ起動処理
+    async function startCamera(facingMode) {
+      if (currentStream) {
+        currentStream.getTracks().forEach(track => track.stop());
+      }
+      try {
+        const constraints = {
+          audio: false,
+          video: {
+            facingMode: facingMode,
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          }
+        };
+        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+        video.srcObject = currentStream;
+        await video.play();
+        startOverlay.style.display = 'none';
+      } catch (err) {
+        alert('カメラの起動に失敗しました。ブラウザのカメラ許可設定とHTTPS接続を確認してください。\nエラー: ' + err.message);
+      }
+    }
+
+    // 描画ループ
+    const startTime = performance.now();
+    function render() {
+      if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
+        canvas.width = canvas.clientWidth;
+        canvas.height = canvas.clientHeight;
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      }
+
+      if (video.readyState >= video.HAVE_CURRENT_DATA) {
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      }
+
+      const elapsed = (performance.now() - startTime) * 0.001;
+      gl.uniform1f(timeLoc, elapsed);
+      gl.uniform1f(rippleLoc, parseFloat(rippleInput.value));
+      gl.uniform1f(causticsLoc, parseFloat(causticsInput.value));
+      gl.uniform1f(tintLoc, parseFloat(tintInput.value));
+      gl.uniform2f(resLoc, canvas.width, canvas.height);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      requestAnimationFrame(render);
+    }
+
+    startBtn.addEventListener('click', () => {
+      startCamera(currentFacingMode);
+      render();
+    });
+
+    switchCamBtn.addEventListener('click', () => {
+      currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
+      startCamera(currentFacingMode);
+    });
+
+    // 画面タップでUIの表示/非表示を切り替え
+    toggleUiBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      controls.style.display = 'none';
+      isUiHidden = true;
+    });
+
+    canvas.addEventListener('click', () => {
+      if (isUiHidden) {
+        controls.style.display = 'flex';
+        isUiHidden = false;
+      }
+    });
+  </script>
+</body>
+</html>
