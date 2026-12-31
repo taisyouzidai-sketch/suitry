@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Underwater Pool Filter (Comfort Mode)</title>
+  <title>Underwater Pool View</title>
   <style>
     * {
       box-sizing: border-box;
@@ -75,20 +75,20 @@
     }
     .btn-row {
       display: flex;
-      gap: 10px;
+      gap: 8px;
       margin-top: 4px;
     }
     button {
       flex: 1;
-      padding: 10px 14px;
+      padding: 10px 10px;
       border: none;
       border-radius: 12px;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
       cursor: pointer;
       background: #0284c7;
       color: white;
-      transition: background 0.2s;
+      transition: background 0.2s, opacity 0.2s;
     }
     button:active {
       background: #0369a1;
@@ -97,10 +97,14 @@
       background: rgba(255, 255, 255, 0.15);
       color: #e0f2fe;
     }
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
     #start-overlay {
       position: absolute;
       inset: 0;
-      background: rgba(2, 24, 43, 0.9);
+      background: rgba(2, 24, 43, 0.92);
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -120,13 +124,27 @@
       line-height: 1.5;
       max-width: 300px;
     }
-    #start-btn {
-      flex: none;
-      padding: 14px 28px;
-      font-size: 16px;
+    .start-buttons {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      width: 100%;
+      max-width: 260px;
+      margin-top: 8px;
+    }
+    .start-btn-primary {
+      padding: 14px 24px;
+      font-size: 15px;
       border-radius: 30px;
       background: linear-gradient(135deg, #0ea5e9, #2563eb);
       box-shadow: 0 4px 20px rgba(14, 165, 233, 0.4);
+    }
+    .start-btn-sky {
+      padding: 14px 24px;
+      font-size: 15px;
+      border-radius: 30px;
+      background: linear-gradient(135deg, #38bdf8, #0284c7);
+      box-shadow: 0 4px 20px rgba(56, 189, 248, 0.35);
     }
     video {
       display: none;
@@ -142,7 +160,6 @@
     <div class="controls">
       <div class="slider-row">
         <label for="ripple">水面のゆらぎ</label>
-        <!-- 酔いにくいよう初期値をマイルドに調整 -->
         <input type="range" id="ripple" min="0" max="1.5" step="0.05" value="0.45">
       </div>
       <div class="slider-row">
@@ -154,6 +171,7 @@
         <input type="range" id="tint" min="0" max="1.0" step="0.05" value="0.45">
       </div>
       <div class="btn-row">
+        <button id="toggle-mode-btn">空モードへ</button>
         <button id="switch-cam-btn" class="secondary">カメラ切替</button>
         <button id="toggle-ui-btn" class="secondary">UI隠す</button>
       </div>
@@ -161,8 +179,11 @@
 
     <div id="start-overlay">
       <h1>Pool Underwater View</h1>
-      <p>カメラを起動して、プールの底から水面越しに空や周りを見上げている体験ができます。</p>
-      <button id="start-btn">カメラを起動する</button>
+      <p>プールの底から水面越しに世界を見上げる体験ができます。</p>
+      <div class="start-buttons">
+        <button id="start-cam-btn" class="start-btn-primary">カメラで見る</button>
+        <button id="start-sky-btn" class="start-btn-sky">プールの底から空を見る</button>
+      </div>
     </div>
   </div>
 
@@ -187,7 +208,64 @@
     uniform float u_caustics;
     uniform float u_tint;
     uniform vec2 u_resolution;
+    uniform float u_useSky; // 0.0: カメラ映像, 1.0: 青空背景
 
+    // ノイズ関数（ふわふわした雲の生成用）
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+    }
+
+    float noise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+        u.y
+      );
+    }
+
+    float fbm(vec2 p) {
+      float v = 0.0;
+      float a = 0.5;
+      for (int i = 0; i < 4; i++) {
+        v += a * noise(p);
+        p *= 2.02;
+        a *= 0.5;
+      }
+      return v;
+    }
+
+    // プールの底から見上げた夏空＆太陽の生成
+    vec3 renderSky(vec2 uv, float time) {
+      float aspect = u_resolution.x / u_resolution.y;
+      vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+
+      // 空のグラデーション（天頂に向かって濃い青）
+      vec3 skyDeep = vec3(0.08, 0.45, 0.88);
+      vec3 skyLight = vec3(0.45, 0.80, 0.98);
+      vec3 skyColor = mix(skyLight, skyDeep, clamp(length(p) * 1.1, 0.0, 1.0));
+
+      // ゆっくり流れる白い雲
+      vec2 cloudUv = p * 2.2 + vec2(time * 0.03, time * 0.015);
+      float cloudPattern = fbm(cloudUv);
+      float clouds = smoothstep(0.48, 0.78, cloudPattern);
+      skyColor = mix(skyColor, vec3(0.98, 0.99, 1.0), clouds * 0.85);
+
+      // 太陽と光芒（レンズフレア風の輝き）
+      vec2 sunPos = vec2(0.18, -0.22);
+      float sunDist = length(p - sunPos);
+      float sunCore = smoothstep(0.09, 0.02, sunDist);
+      float sunGlow = pow(max(0.0, 1.0 - sunDist * 0.9), 3.0);
+
+      skyColor += vec3(1.0, 0.98, 0.90) * sunCore * 1.4;
+      skyColor += vec3(0.75, 0.92, 1.0) * sunGlow * 0.65;
+
+      return clamp(skyColor, 0.0, 1.0);
+    }
+
+    // 水面の波紋（コースティクス）
     float causticPattern(vec2 uv, float time) {
       vec2 p = mod(uv * 6.2831853, 6.2831853) - 250.0;
       vec2 i = vec2(p);
@@ -210,34 +288,43 @@
       return pow(abs(c), 8.0);
     }
 
+    // 映像ソース取得（カメラ or 空）
+    vec3 sampleSource(vec2 uv, float time) {
+      if (u_useSky > 0.5) {
+        return renderSky(uv, time);
+      } else {
+        return texture2D(u_image, uv).rgb;
+      }
+    }
+
     void main() {
       vec2 uv = v_texCoord;
       float aspect = u_resolution.x / u_resolution.y;
       vec2 scaledUv = vec2(uv.x * aspect, uv.y);
 
-      // 画面中央からの距離を計算（酔い防止のため中央は歪みを弱くする）
+      // 酔い防止：中央付近の歪みを抑え、周辺部ほどゆらぐようにする
       vec2 centerDist = (uv - 0.5) * vec2(aspect, 1.0);
       float dist = length(centerDist);
-      float edgeMask = smoothstep(0.05, 0.65, dist); // 中央付近は0.15程度、周辺は1.0に近づく
+      float edgeMask = smoothstep(0.05, 0.65, dist);
       float comfortFactor = mix(0.15, 1.0, edgeMask);
 
-      // 1. ゆったり＆細かめのさざ波（大きなうねりを抑えて酔いを軽減）
+      // 1. ゆったり＆細かめのさざ波
       float slowTime = u_time * 0.65;
       float wave1 = sin(scaledUv.x * 16.0 + slowTime * 1.8) * cos(scaledUv.y * 16.0 + slowTime * 1.5);
       float wave2 = sin(scaledUv.x * 32.0 - slowTime * 2.2 + scaledUv.y * 24.0);
       vec2 distortion = vec2(wave1 + wave2 * 0.35, wave1 * 0.8 - wave2 * 0.4) * 0.009 * u_ripple * comfortFactor;
 
-      // 2. 色収差（周辺部のみわずかに発生させる）
+      // 2. 色収差サンプリング
       vec2 uvR = clamp(uv + distortion * 1.12, 0.001, 0.999);
       vec2 uvG = clamp(uv + distortion * 1.00, 0.001, 0.999);
       vec2 uvB = clamp(uv + distortion * 0.88, 0.001, 0.999);
 
-      float r = texture2D(u_image, uvR).r;
-      float g = texture2D(u_image, uvG).g;
-      float b = texture2D(u_image, uvB).b;
+      float r = sampleSource(uvR, u_time).r;
+      float g = sampleSource(uvG, u_time).g;
+      float b = sampleSource(uvB, u_time).b;
       vec3 texColor = vec3(r, g, b);
 
-      // 3. 光のゆらめき（コースティクスは映像自体は歪ませないので酔いにくく綺麗）
+      // 3. 光のゆらめき（コースティクス）
       float caustic = causticPattern(scaledUv * 1.2 + distortion * 1.5, u_time * 0.55);
       vec3 causticLight = vec3(0.4, 0.85, 1.0) * caustic * u_caustics;
 
@@ -246,7 +333,7 @@
       vec3 finalColor = mix(texColor, texColor * poolBlue * 1.4 + poolBlue * 0.25, u_tint);
       finalColor += causticLight;
 
-      // 5. スネルの窓（周辺部の全反射表現）
+      // 5. スネルの窓（水中から見上げたときの周辺全反射表現）
       float snellWindow = smoothstep(0.95, 0.35, dist + length(distortion) * 2.0);
       finalColor = mix(finalColor * vec3(0.15, 0.45, 0.65), finalColor, 0.45 + 0.55 * snellWindow);
 
@@ -259,7 +346,9 @@
     const canvas = document.getElementById('glcanvas');
     const gl = canvas.getContext('webgl');
     const startOverlay = document.getElementById('start-overlay');
-    const startBtn = document.getElementById('start-btn');
+    const startCamBtn = document.getElementById('start-cam-btn');
+    const startSkyBtn = document.getElementById('start-sky-btn');
+    const toggleModeBtn = document.getElementById('toggle-mode-btn');
     const switchCamBtn = document.getElementById('switch-cam-btn');
     const toggleUiBtn = document.getElementById('toggle-ui-btn');
     const controls = document.querySelector('.controls');
@@ -271,6 +360,8 @@
     let currentFacingMode = 'environment';
     let currentStream = null;
     let isUiHidden = false;
+    let isSkyMode = false;
+    let isRendering = false;
 
     function createShader(gl, type, source) {
       const shader = gl.createShader(type);
@@ -324,16 +415,35 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 
+    // 初期ダミーピクセル（カメラ未起動時のWebGLエラー防止）
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 100, 180, 255]));
+
     const timeLoc = gl.getUniformLocation(program, 'u_time');
     const rippleLoc = gl.getUniformLocation(program, 'u_ripple');
     const causticsLoc = gl.getUniformLocation(program, 'u_caustics');
     const tintLoc = gl.getUniformLocation(program, 'u_tint');
     const resLoc = gl.getUniformLocation(program, 'u_resolution');
+    const useSkyLoc = gl.getUniformLocation(program, 'u_useSky');
 
-    async function startCamera(facingMode) {
+    function updateModeUI() {
+      if (isSkyMode) {
+        toggleModeBtn.textContent = 'カメラモードへ';
+        switchCamBtn.disabled = true;
+      } else {
+        toggleModeBtn.textContent = '空モードへ';
+        switchCamBtn.disabled = false;
+      }
+    }
+
+    function stopCamera() {
       if (currentStream) {
         currentStream.getTracks().forEach(track => track.stop());
+        currentStream = null;
       }
+    }
+
+    async function startCamera(facingMode) {
+      stopCamera();
       try {
         const constraints = {
           audio: false,
@@ -346,42 +456,68 @@
         currentStream = await navigator.mediaDevices.getUserMedia(constraints);
         video.srcObject = currentStream;
         await video.play();
+        isSkyMode = false;
+        updateModeUI();
         startOverlay.style.display = 'none';
+        startRenderLoop();
       } catch (err) {
-        alert('カメラの起動に失敗しました。ブラウザのカメラ許可設定とHTTPS接続を確認してください。\nエラー: ' + err.message);
+        alert('カメラの起動に失敗したため、「空モード」で起動します。\nエラー: ' + err.message);
+        startSkyMode();
       }
+    }
+
+    function startSkyMode() {
+      stopCamera();
+      isSkyMode = true;
+      updateModeUI();
+      startOverlay.style.display = 'none';
+      startRenderLoop();
     }
 
     const startTime = performance.now();
-    function render() {
-      if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
-        canvas.width = canvas.clientWidth;
-        canvas.height = canvas.clientHeight;
-        gl.viewport(0, 0, canvas.width, canvas.height);
+    function startRenderLoop() {
+      if (isRendering) return;
+      isRendering = true;
+
+      function render() {
+        if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
+          canvas.width = canvas.clientWidth;
+          canvas.height = canvas.clientHeight;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+        }
+
+        if (!isSkyMode && video.readyState >= video.HAVE_CURRENT_DATA) {
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        }
+
+        const elapsed = (performance.now() - startTime) * 0.001;
+        gl.uniform1f(timeLoc, elapsed);
+        gl.uniform1f(rippleLoc, parseFloat(rippleInput.value));
+        gl.uniform1f(causticsLoc, parseFloat(causticsInput.value));
+        gl.uniform1f(tintLoc, parseFloat(tintInput.value));
+        gl.uniform2f(resLoc, canvas.width, canvas.height);
+        gl.uniform1f(useSkyLoc, isSkyMode ? 1.0 : 0.0);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        requestAnimationFrame(render);
       }
-
-      if (video.readyState >= video.HAVE_CURRENT_DATA) {
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-      }
-
-      const elapsed = (performance.now() - startTime) * 0.001;
-      gl.uniform1f(timeLoc, elapsed);
-      gl.uniform1f(rippleLoc, parseFloat(rippleInput.value));
-      gl.uniform1f(causticsLoc, parseFloat(causticsInput.value));
-      gl.uniform1f(tintLoc, parseFloat(tintInput.value));
-      gl.uniform2f(resLoc, canvas.width, canvas.height);
-
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      requestAnimationFrame(render);
+      render();
     }
 
-    startBtn.addEventListener('click', () => {
-      startCamera(currentFacingMode);
-      render();
+    startCamBtn.addEventListener('click', () => startCamera(currentFacingMode));
+    startSkyBtn.addEventListener('click', () => startSkyMode());
+
+    toggleModeBtn.addEventListener('click', () => {
+      if (isSkyMode) {
+        startCamera(currentFacingMode);
+      } else {
+        startSkyMode();
+      }
     });
 
     switchCamBtn.addEventListener('click', () => {
+      if (isSkyMode) return;
       currentFacingMode = currentFacingMode === 'environment' ? 'user' : 'environment';
       startCamera(currentFacingMode);
     });
@@ -401,4 +537,5 @@
   </script>
 </body>
 </html>
+
 
